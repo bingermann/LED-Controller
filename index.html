@@ -58,6 +58,11 @@
   details summary { color:var(--muted); font-weight:600; cursor:pointer; }
   details[open] summary { margin-bottom:10px; }
   .log { font-size:13px; color:var(--muted); font-family:ui-monospace, Menlo, monospace; min-height:1.4em; }
+  .diaglog { margin-top:10px; max-height:260px; overflow:auto; background:var(--bg); border:1px solid var(--line); border-radius:10px;
+             padding:8px; font:12px/1.5 ui-monospace, Menlo, monospace; color:var(--muted); -webkit-user-select:text; user-select:text; }
+  .diaglog div { border-bottom:1px solid #1d2129; padding:2px 0; word-break:break-word; }
+  .diaglog .err { color:var(--bad); }
+  .diaglog .good { color:var(--ok); }
   .hint { font-size:13px; color:var(--muted); margin:6px 0 0; }
 </style>
 </head>
@@ -74,6 +79,18 @@
     <div class="row" style="margin-top:10px">
       <button class="small" id="scanAllBtn">Not listed? Scan all devices</button>
     </div>
+  </section>
+
+  <section class="card">
+    <details id="diagBox" open>
+      <summary>Diagnostics <span id="ver" style="font-weight:400"></span></summary>
+      <div class="row" style="flex-wrap:wrap">
+        <button class="small" id="checkBtn">Run check</button>
+        <button class="small" id="liveScanBtn">Live scan</button>
+        <button class="small" id="clearLogBtn">Clear</button>
+      </div>
+      <div id="diagLog" class="diaglog"></div>
+    </details>
   </section>
 
   <section class="card">
@@ -151,8 +168,22 @@ let orders = store.get('led.orders', {});                  // color channel orde
 const links = [];
 let editMode = false;
 
+const VERSION = 'v3';
 const $ = s => document.querySelector(s);
-function log(msg) { $('#log').textContent = msg; }
+
+// Every message goes to the status line AND the diagnostics list.
+function log(msg, kind) {
+  $('#log').textContent = msg;
+  const box = $('#diagLog');
+  if (!box) return;
+  const line = document.createElement('div');
+  if (kind) line.className = kind;
+  line.textContent = new Date().toLocaleTimeString() + '  ' + msg;
+  box.prepend(line);
+  while (box.children.length > 60) box.lastChild.remove();
+}
+window.addEventListener('error', e => log('JS error: ' + e.message, 'err'));
+window.addEventListener('unhandledrejection', e => log('Unhandled: ' + (e.reason && (e.reason.name + ': ' + e.reason.message) || e.reason), 'err'));
 
 // ---------- Color math ----------
 function hsv2rgb(h, s, v) {
@@ -251,10 +282,11 @@ async function addDevice(showAll) {
     const opts = showAll
       ? { acceptAllDevices: true, optionalServices: [SERVICE] }
       : { filters: DEVICE_FILTERS, optionalServices: [SERVICE] };
-    log(showAll ? 'Scanning for all devices…' : 'Scanning for LED controllers…');
+    log((showAll ? 'Scan all tapped' : 'Connect tapped') + ', calling requestDevice…');
     device = await navigator.bluetooth.requestDevice(opts);
+    log('Picked: ' + (device.name || '(no name)') + '  id=' + device.id, 'good');
   } catch (e) {
-    log('No device picked (' + e.name + ': ' + e.message + ')');
+    log('requestDevice failed: ' + e.name + ': ' + e.message, 'err');
     return;
   }
   let link = links.find(l => l.device.id === device.id);
@@ -266,9 +298,9 @@ async function connectLink(link) {
   log('Connecting to ' + link.name + '…');
   try {
     await link.open();
-    log(link.name + ' connected.');
+    log(link.name + ' connected, FFE1 ready.', 'good');
   } catch (e) {
-    log(link.name + ': ' + e.message);
+    log(link.name + ': ' + e.name + ': ' + e.message, 'err');
   }
   renderDevices();
 }
@@ -488,11 +520,74 @@ $('#rawBtn').onclick = () => {
   log('Sent ' + hex.toUpperCase().match(/../g).join(' '));
 };
 
+// ---------- Diagnostics ----------
+async function runCheck() {
+  log('--- Check (' + VERSION + ') ---');
+  log('Browser: ' + navigator.userAgent);
+  log('Secure (HTTPS): ' + window.isSecureContext, window.isSecureContext ? 'good' : 'err');
+  const bt = navigator.bluetooth;
+  log('navigator.bluetooth: ' + (bt ? 'present' : 'MISSING'), bt ? 'good' : 'err');
+  if (!bt) { log('This browser cannot use Bluetooth from a web page. Use Bluefy.', 'err'); return; }
+  log('requestDevice: ' + typeof bt.requestDevice);
+  log('requestLEScan (live scan): ' + (typeof bt.requestLEScan === 'function' ? 'supported' : 'not supported'));
+  log('getDevices: ' + (typeof bt.getDevices === 'function' ? 'supported' : 'not supported'));
+  if (typeof bt.getAvailability === 'function') {
+    try {
+      const a = await bt.getAvailability();
+      log('Bluetooth available to page: ' + a, a ? 'good' : 'err');
+      if (!a) log('Turn on Bluetooth, and check iPhone Settings > Bluefy > Bluetooth.', 'err');
+    } catch (e) { log('getAvailability failed: ' + e.name + ': ' + e.message, 'err'); }
+  } else {
+    log('getAvailability: not supported');
+  }
+  if (typeof bt.getDevices === 'function') {
+    try {
+      const list = await bt.getDevices();
+      log('Previously allowed devices: ' + (list.length ? list.map(d => d.name || d.id).join(', ') : 'none'));
+    } catch (e) { log('getDevices failed: ' + e.name + ': ' + e.message, 'err'); }
+  }
+}
+
+let leScan = null;
+async function liveScan() {
+  const bt = navigator.bluetooth;
+  if (!bt || typeof bt.requestLEScan !== 'function') {
+    log('Live scan not supported in this browser. Use Connect / Scan all instead.', 'err');
+    return;
+  }
+  if (leScan && leScan.active) {
+    leScan.stop(); leScan = null;
+    $('#liveScanBtn').textContent = 'Live scan';
+    log('Live scan stopped.');
+    return;
+  }
+  try {
+    const seen = new Set();
+    bt.addEventListener('advertisementreceived', ev => {
+      const key = ev.device.id;
+      if (seen.has(key)) return;
+      seen.add(key);
+      const svcs = (ev.uuids || []).map(u => u.slice(4, 8).toUpperCase()).join(',');
+      log('Seen: ' + (ev.device.name || ev.name || '(no name)') + '  rssi=' + ev.rssi + (svcs ? '  svc=' + svcs : ''), 'good');
+    });
+    leScan = await bt.requestLEScan({ acceptAllAdvertisements: true });
+    $('#liveScanBtn').textContent = 'Stop scan';
+    log('Live scan running: nearby devices will appear here.');
+  } catch (e) {
+    log('Live scan failed: ' + e.name + ': ' + e.message, 'err');
+  }
+}
+
+$('#checkBtn').onclick = runCheck;
+$('#liveScanBtn').onclick = liveScan;
+$('#clearLogBtn').onclick = () => { $('#diagLog').innerHTML = ''; };
+
 // ---------- Start ----------
+$('#ver').textContent = '(' + VERSION + ')';
 window.addEventListener('resize', drawWheel);
 drawWheel();
 renderPresets();
-if (!navigator.bluetooth) log('Open this page in the Bluefy app to control your lights.');
+runCheck();
 </script>
 </body>
 </html>
