@@ -170,7 +170,7 @@ let orders = store.get('led.orders', {});                  // color channel orde
 const links = [];
 let editMode = false;
 
-const VERSION = 'v4';
+const VERSION = 'v5';
 // Turn any thrown value (Error, string, null, plain object) into readable text.
 function errStr(e) {
   if (e == null) return String(e);
@@ -227,7 +227,10 @@ class Link {
     this.ch = null;
     this.queue = [];
     this.busy = false;
-    this.enabled = true;
+    // SP6xx controllers (e.g. SP611E) use a different protocol. Never send them SP105E commands.
+    this.blocked = /^sp6/i.test(this.name);
+    this.enabled = !this.blocked;
+    if (this.blocked) log(this.name + ' uses a different protocol: blocked, nothing will be sent to it.', 'err');
     device.addEventListener('gattserverdisconnected', () => {
       this.ch = null; this.queue = [];
       log(this.name + ' disconnected');
@@ -251,7 +254,7 @@ class Link {
   // Commands with a key (like 'color') replace any older unsent command with the
   // same key, so dragging on the wheel never builds up a backlog.
   send(bytes, key) {
-    if (!this.connected || !this.enabled) return;
+    if (!this.connected || !this.enabled || this.blocked) return;
     if (key) this.queue = this.queue.filter(q => q.key !== key);
     this.queue.push({ bytes, key });
     this.pump();
@@ -348,13 +351,13 @@ function renderDevices() {
     row.innerHTML = `
       <span class="dot ${l.connected ? 'on' : ''}"></span>
       <span class="name"></span>
-      <label><input type="checkbox" ${l.enabled ? 'checked' : ''}> Use</label>
+      <label><input type="checkbox" ${l.enabled ? 'checked' : ''} ${l.blocked ? 'disabled' : ''}> ${l.blocked ? 'Not supported yet' : 'Use'}</label>
       <label>Order <select>${['RGB','RBG','GRB','GBR','BRG','BGR'].map(o =>
         `<option ${o === (orders[l.name] || 'RGB') ? 'selected' : ''}>${o}</option>`).join('')}</select></label>
       ${l.connected ? '' : '<button class="small" data-act="re">Reconnect</button>'}
       <button class="small" data-act="rm">Remove</button>`;
     row.querySelector('.name').textContent = l.name;
-    row.querySelector('input').onchange = e => { l.enabled = e.target.checked; };
+    row.querySelector('input').onchange = e => { if (!l.blocked) l.enabled = e.target.checked; };
     row.querySelector('select').onchange = e => {
       orders[l.name] = e.target.value; store.set('led.orders', orders); sendColor();
     };
