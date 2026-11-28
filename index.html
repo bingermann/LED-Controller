@@ -142,7 +142,7 @@
         <input type="text" id="raw" placeholder="38FF00001E83" autocomplete="off" autocapitalize="characters" spellcheck="false">
         <button id="rawBtn">Send</button>
       </div>
-      <p class="hint">Format: 38 [byte1] [byte2] [byte3] [command] 83. Solid color = command 1E, power toggle = AA. Use this to experiment with other commands.</p>
+      <p class="hint">Sent to every device with "Use" ticked, so untick the others first.<br>SP105E: 38 [b1] [b2] [b3] [cmd] 83, e.g. 38FF00001E83 = red, 38000000AA83 = power toggle.<br>SP611E: A0 [cmd] [length] [data], e.g. A06904FF0000FF = red, A0620101 = on, A0620100 = off.</p>
     </details>
   </section>
 
@@ -158,6 +158,17 @@ const CMD_COLOR = 0x1e;
 const CMD_POWER = 0xaa;
 const packet = (d1, d2, d3, cmd) => new Uint8Array([0x38, d1, d2, d3, cmd, 0x83]);
 
+// SP611E-family ("BanlanX v2") format: A0 <opcode> <length> <data...>
+// Hand-tested on Björn's SP611E: power on/off, solid mode, set color.
+const a0 = (op, ...data) => new Uint8Array([0xa0, op, data.length, ...data]);
+const SP6 = {
+  power: on => a0(0x62, on ? 1 : 0),          // A0 62 01 01 / A0 62 01 00
+  solid: () => a0(0x63, 0xbe),                // A0 63 01 BE  = solid color mode
+  color: (r, g, b) => a0(0x69, r, g, b, 0xff) // A0 69 04 R G B FF
+};
+const PROTOCOLS = { sp105e: 'SP105E', sp6xx: 'SP611E' };
+const guessProtocol = name => /^sp6/i.test(name || '') ? 'sp6xx' : 'sp105e';
+
 // ---------- Storage (wrapped so a blocked localStorage never breaks the page) ----------
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
@@ -166,11 +177,12 @@ const store = {
 
 let color = store.get('led.color', { h: 0, s: 1, v: 1 });   // HSV: h 0-360, s 0-1, v 0-1
 let presets = store.get('led.presets', []);
-let orders = store.get('led.orders', {});                  // color channel order per device name
+let orders = store.get('led.orders', {});
+let protos = store.get('led.protos', {});                  // command format per device name                  // color channel order per device name
 const links = [];
 let editMode = false;
 
-const VERSION = 'v5';
+const VERSION = 'v6';
 // Turn any thrown value (Error, string, null, plain object) into readable text.
 function errStr(e) {
   if (e == null) return String(e);
@@ -227,10 +239,9 @@ class Link {
     this.ch = null;
     this.queue = [];
     this.busy = false;
-    // SP6xx controllers (e.g. SP611E) use a different protocol. Never send them SP105E commands.
-    this.blocked = /^sp6/i.test(this.name);
-    this.enabled = !this.blocked;
-    if (this.blocked) log(this.name + ' uses a different protocol: blocked, nothing will be sent to it.', 'err');
+    this.enabled = true;
+    this.powerOn = true;      // assumed on; only used for SP611E (separate on/off commands)
+    this.needsSolid = true;   // SP611E: switch to solid-color mode before the first color
     device.addEventListener('gattserverdisconnected', () => {
       this.ch = null; this.queue = [];
       log(this.name + ' disconnected');
@@ -248,15 +259,19 @@ class Link {
       const chars = await svc.getCharacteristics();
       throw new Error('FFE1 not found. Found: ' + chars.map(c => c.uuid.slice(4, 8).toUpperCase()).join(', '));
     }
+    this.needsSolid = true;
   }
+  get proto() { return protos[this.name] || guessProtocol(this.name); }
 
   // Bluetooth can only do one write at a time, so commands go through a queue.
   // Commands with a key (like 'color') replace any older unsent command with the
   // same key, so dragging on the wheel never builds up a backlog.
-  send(bytes, key) {
-    if (!this.connected || !this.enabled || this.blocked) return;
+  // gap = pause (ms) after this write before the next one.
+  send(bytes, key, gap) {
+    if (!this.connected || !this.enabled) return;
+    if (gap == null) gap = this.proto === 'sp6xx' ? 50 : 15;
     if (key) this.queue = this.queue.filter(q => q.key !== key);
-    this.queue.push({ bytes, key });
+    this.queue.push({ bytes, key, gap });
     this.pump();
   }
   async pump() {
@@ -271,7 +286,7 @@ class Link {
       log(this.name + ': ' + e.message);
     }
     this.busy = false;
-    if (this.queue.length) setTimeout(() => this.pump(), 15);
+    if (this.queue.length) setTimeout(() => this.pump(), item.gap);
   }
 }
 
@@ -311,7 +326,7 @@ async function connectLink(link) {
   log('Connecting to ' + link.name + '…');
   try {
     await link.open();
-    log(link.name + ' connected, FFE1 ready.', 'good');
+    log(link.name + ' connected (' + PROTOCOLS[link.proto] + ' commands).', 'good');
   } catch (e) {
     log(link.name + ': ' + errStr(e), 'err');
   }
@@ -325,7 +340,20 @@ function sendColor() {
   const val = { R: r, G: g, B: b };
   links.forEach(l => {
     const o = orders[l.name] || 'RGB';
-    l.send(packet(val[o[0]], val[o[1]], val[o[2]], CMD_COLOR), 'color');
+    const [c1, c2, c3] = [val[o[0]], val[o[1]], val[o[2]]];
+    if (l.proto === 'sp6xx') {
+      if (l.needsSolid) { l.send(SP6.solid(), null, 150); l.needsSolid = false; }
+      l.send(SP6.color(c1, c2, c3), 'color');
+    } else {
+      l.send(packet(c1, c2, c3, CMD_COLOR), 'color');
+    }
+  });
+}
+
+function togglePower() {
+  links.forEach(l => {
+    if (l.proto === 'sp6xx') { l.powerOn = !l.powerOn; l.send(SP6.power(l.powerOn), null, 150); }
+    else l.send(packet(0, 0, 0, CMD_POWER));
   });
 }
 
@@ -351,14 +379,20 @@ function renderDevices() {
     row.innerHTML = `
       <span class="dot ${l.connected ? 'on' : ''}"></span>
       <span class="name"></span>
-      <label><input type="checkbox" ${l.enabled ? 'checked' : ''} ${l.blocked ? 'disabled' : ''}> ${l.blocked ? 'Not supported yet' : 'Use'}</label>
-      <label>Order <select>${['RGB','RBG','GRB','GBR','BRG','BGR'].map(o =>
+      <label><input type="checkbox" ${l.enabled ? 'checked' : ''}> Use</label>
+      <label>Type <select data-k="proto">${Object.entries(PROTOCOLS).map(([k, v]) =>
+        `<option value="${k}" ${k === l.proto ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      <label>Order <select data-k="order">${['RGB','RBG','GRB','GBR','BRG','BGR'].map(o =>
         `<option ${o === (orders[l.name] || 'RGB') ? 'selected' : ''}>${o}</option>`).join('')}</select></label>
       ${l.connected ? '' : '<button class="small" data-act="re">Reconnect</button>'}
       <button class="small" data-act="rm">Remove</button>`;
     row.querySelector('.name').textContent = l.name;
-    row.querySelector('input').onchange = e => { if (!l.blocked) l.enabled = e.target.checked; };
-    row.querySelector('select').onchange = e => {
+    row.querySelector('input').onchange = e => { l.enabled = e.target.checked; };
+    row.querySelector('[data-k=proto]').onchange = e => {
+      protos[l.name] = e.target.value; store.set('led.protos', protos); l.needsSolid = true;
+      log(l.name + ' set to ' + PROTOCOLS[e.target.value] + ' commands.');
+    };
+    row.querySelector('[data-k=order]').onchange = e => {
       orders[l.name] = e.target.value; store.set('led.orders', orders); sendColor();
     };
     const re = row.querySelector('[data-act=re]');
@@ -446,7 +480,7 @@ $('#hex').addEventListener('change', e => {
   updateUI(); sendColor();
 });
 
-$('#powerBtn').onclick = () => sendToAll(packet(0, 0, 0, CMD_POWER));
+$('#powerBtn').onclick = togglePower;
 $('#addBtn').onclick = () => addDevice('filtered');
 $('#scanAllBtn').onclick = () => addDevice('all');
 $('#minimalBtn').onclick = () => addDevice('minimal');
