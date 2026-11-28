@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>LED Presets</title>
+<style>
+  :root { color-scheme: dark; --bg:#0f1115; --card:#181b22; --line:#2a2f3a; --text:#e8eaef; --muted:#8a91a0; --accent:#4f8cff; --ok:#3ecf8e; --bad:#ff5c5c; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.4 -apple-system, system-ui, sans-serif;
+         padding: max(16px, env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom));
+         -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color: transparent; }
+  main { max-width:480px; margin:0 auto; display:flex; flex-direction:column; gap:14px; }
+  h1 { font-size:20px; margin:0; }
+  h2 { font-size:15px; margin:0 0 10px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; }
+  .row { display:flex; gap:8px; align-items:center; }
+  .spread { justify-content:space-between; }
+  button { font:inherit; color:var(--text); background:#262b36; border:1px solid var(--line); border-radius:10px; padding:10px 14px; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  button.small { padding:6px 10px; font-size:14px; }
+  button:active { opacity:.7; }
+  input[type=text], textarea, select { font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--line);
+         border-radius:10px; padding:10px; -webkit-user-select:text; user-select:text; }
+  input[type=text] { width:100%; }
+  textarea { width:100%; min-height:90px; font-size:13px; font-family:ui-monospace, Menlo, monospace; }
+  select { padding:6px 8px; font-size:14px; }
+
+  /* Devices */
+  .device { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:8px 0; border-top:1px solid var(--line); }
+  .device:first-child { border-top:none; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--bad); flex:none; }
+  .dot.on { background:var(--ok); }
+  .device .name { flex:1; min-width:100px; font-weight:600; }
+  .device label { font-size:14px; color:var(--muted); display:flex; align-items:center; gap:4px; }
+  .empty { color:var(--muted); font-size:14px; }
+
+  /* Color wheel */
+  .wheel { position:relative; width:min(78vw, 300px); aspect-ratio:1; margin:4px auto 14px; touch-action:none; }
+  .wheel canvas { width:100%; height:100%; display:block; border-radius:50%; touch-action:none; }
+  .marker { position:absolute; width:28px; height:28px; border-radius:50%; border:3px solid #fff;
+            box-shadow:0 0 0 1px rgba(0,0,0,.5), 0 2px 6px rgba(0,0,0,.5); transform:translate(-50%,-50%); pointer-events:none; }
+  .preview { width:44px; height:44px; border-radius:10px; border:1px solid var(--line); flex:none; }
+  input[type=range] { width:100%; accent-color:var(--accent); }
+
+  /* Presets */
+  .presets { display:grid; grid-template-columns:repeat(auto-fill, minmax(64px, 1fr)); gap:10px; margin-top:12px; }
+  .preset { position:relative; background:none; border:none; padding:0; display:flex; flex-direction:column; align-items:center; gap:4px; }
+  .preset .sw { width:56px; height:56px; border-radius:50%; border:2px solid rgba(255,255,255,.15); }
+  .preset .lbl { font-size:12px; color:var(--muted); max-width:64px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .preset .x { position:absolute; top:-4px; right:2px; width:22px; height:22px; border-radius:50%; background:var(--bad);
+               color:#fff; font-size:14px; line-height:22px; text-align:center; display:none; }
+  .editing .preset .x { display:block; }
+  .editing .preset .sw { animation: wiggle .3s infinite alternate; }
+  @keyframes wiggle { from { transform:rotate(-3deg); } to { transform:rotate(3deg); } }
+
+  details summary { color:var(--muted); font-weight:600; cursor:pointer; }
+  details[open] summary { margin-bottom:10px; }
+  .log { font-size:13px; color:var(--muted); font-family:ui-monospace, Menlo, monospace; min-height:1.4em; }
+  .hint { font-size:13px; color:var(--muted); margin:6px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <div class="row spread">
+    <h1>LED Presets</h1>
+    <button class="primary" id="addBtn">+ Connect</button>
+  </div>
+
+  <section class="card">
+    <h2>Devices</h2>
+    <div id="devices"><div class="empty">No controllers connected. Close MagicLED first, then tap Connect.</div></div>
+  </section>
+
+  <section class="card">
+    <div class="wheel" id="wheel">
+      <canvas id="wheelCanvas"></canvas>
+      <div class="marker" id="marker"></div>
+    </div>
+    <div class="row">
+      <div class="preview" id="preview"></div>
+      <input type="text" id="hex" maxlength="7" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="#FF0000">
+      <button id="powerBtn" title="Toggle power">⏻</button>
+    </div>
+    <div style="margin-top:14px">
+      <div class="row spread"><span class="empty">Brightness</span><span class="empty" id="briVal">100%</span></div>
+      <input type="range" id="bri" min="1" max="100" value="100">
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="row spread">
+      <h2 style="margin:0">Presets</h2>
+      <button class="small" id="editBtn">Edit</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <input type="text" id="presetName" placeholder="Name (optional)" maxlength="24">
+      <button class="primary" id="saveBtn">Save</button>
+    </div>
+    <div class="presets" id="presets"></div>
+    <div class="empty" id="noPresets" style="margin-top:10px">No presets yet. Pick a color and tap Save.</div>
+  </section>
+
+  <section class="card">
+    <details>
+      <summary>Backup presets</summary>
+      <textarea id="backup" placeholder="Tap Export to get a copy of your presets, or paste a backup here and tap Import."></textarea>
+      <div class="row" style="margin-top:8px">
+        <button id="exportBtn">Export</button>
+        <button id="importBtn">Import</button>
+      </div>
+      <p class="hint">Presets live in this browser on this phone. Export now and then and keep the text somewhere safe (Notes works).</p>
+    </details>
+  </section>
+
+  <section class="card">
+    <details>
+      <summary>Advanced: send raw bytes</summary>
+      <div class="row">
+        <input type="text" id="raw" placeholder="38FF00001E83" autocomplete="off" autocapitalize="characters" spellcheck="false">
+        <button id="rawBtn">Send</button>
+      </div>
+      <p class="hint">Format: 38 [byte1] [byte2] [byte3] [command] 83. Solid color = command 1E, power toggle = AA. Use this to experiment with other commands.</p>
+    </details>
+  </section>
+
+  <div class="log" id="log">Ready.</div>
+</main>
+
+<script>
+// ---------- Protocol ----------
+const SERVICE = 0xffe0;
+const CHAR = 0xffe1;
+const CMD_COLOR = 0x1e;
+const CMD_POWER = 0xaa;
+const packet = (d1, d2, d3, cmd) => new Uint8Array([0x38, d1, d2, d3, cmd, 0x83]);
+
+// ---------- Storage (wrapped so a blocked localStorage never breaks the page) ----------
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { log('Could not save: ' + e.message); } }
+};
+
+let color = store.get('led.color', { h: 0, s: 1, v: 1 });   // HSV: h 0-360, s 0-1, v 0-1
+let presets = store.get('led.presets', []);
+let orders = store.get('led.orders', {});                  // color channel order per device name
+const links = [];
+let editMode = false;
+
+const $ = s => document.querySelector(s);
+function log(msg) { $('#log').textContent = msg; }
+
+// ---------- Color math ----------
+function hsv2rgb(h, s, v) {
+  const f = n => { const k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); };
+  return [f(5), f(3), f(1)].map(x => Math.round(x * 255));
+}
+function rgb2hsv(r, g, b) {
+  r /= 255; g /= 255; b /= 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  let h = 0;
+  if (d) {
+    if (mx === r) h = ((g - b) / d) % 6;
+    else if (mx === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h *= 60; if (h < 0) h += 360;
+  }
+  return { h, s: mx ? d / mx : 0, v: mx };
+}
+const toHex = rgb => '#' + rgb.map(x => x.toString(16).padStart(2, '0')).join('').toUpperCase();
+function parseHex(str) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(str.trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+// ---------- Bluetooth link (one per controller) ----------
+class Link {
+  constructor(device) {
+    this.device = device;
+    this.name = device.name || 'Unnamed device';
+    this.ch = null;
+    this.queue = [];
+    this.busy = false;
+    this.enabled = true;
+    device.addEventListener('gattserverdisconnected', () => {
+      this.ch = null; this.queue = [];
+      log(this.name + ' disconnected');
+      renderDevices();
+    });
+  }
+  get connected() { return !!(this.ch && this.device.gatt.connected); }
+
+  async open() {
+    const server = await this.device.gatt.connect();
+    const svc = await server.getPrimaryService(SERVICE);
+    try {
+      this.ch = await svc.getCharacteristic(CHAR);
+    } catch (e) {
+      const chars = await svc.getCharacteristics();
+      throw new Error('FFE1 not found. Found: ' + chars.map(c => c.uuid.slice(4, 8).toUpperCase()).join(', '));
+    }
+  }
+
+  // Bluetooth can only do one write at a time, so commands go through a queue.
+  // Commands with a key (like 'color') replace any older unsent command with the
+  // same key, so dragging on the wheel never builds up a backlog.
+  send(bytes, key) {
+    if (!this.connected || !this.enabled) return;
+    if (key) this.queue = this.queue.filter(q => q.key !== key);
+    this.queue.push({ bytes, key });
+    this.pump();
+  }
+  async pump() {
+    if (this.busy) return;
+    const item = this.queue.shift();
+    if (!item) return;
+    this.busy = true;
+    try {
+      if (this.ch.writeValueWithoutResponse) await this.ch.writeValueWithoutResponse(item.bytes);
+      else await this.ch.writeValue(item.bytes);
+    } catch (e) {
+      log(this.name + ': ' + e.message);
+    }
+    this.busy = false;
+    if (this.queue.length) setTimeout(() => this.pump(), 15);
+  }
+}
+
+async function addDevice() {
+  if (!navigator.bluetooth) {
+    log('No Bluetooth access here. Open this page in the Bluefy app.');
+    return;
+  }
+  let device;
+  try {
+    device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [SERVICE] });
+  } catch (e) {
+    log('No device picked.');
+    return;
+  }
+  let link = links.find(l => l.device.id === device.id);
+  if (!link) { link = new Link(device); links.push(link); }
+  await connectLink(link);
+}
+
+async function connectLink(link) {
+  log('Connecting to ' + link.name + '…');
+  try {
+    await link.open();
+    log(link.name + ' connected.');
+  } catch (e) {
+    log(link.name + ': ' + e.message);
+  }
+  renderDevices();
+}
+
+function sendToAll(bytes, key) { links.forEach(l => l.send(bytes, key)); }
+
+function sendColor() {
+  const [r, g, b] = hsv2rgb(color.h, color.s, color.v);
+  const val = { R: r, G: g, B: b };
+  links.forEach(l => {
+    const o = orders[l.name] || 'RGB';
+    l.send(packet(val[o[0]], val[o[1]], val[o[2]], CMD_COLOR), 'color');
+  });
+}
+
+// Limit sends to once per animation frame while dragging.
+let colorPending = false;
+function scheduleColor() {
+  if (colorPending) return;
+  colorPending = true;
+  requestAnimationFrame(() => { colorPending = false; sendColor(); });
+}
+
+// ---------- Devices UI ----------
+function renderDevices() {
+  const box = $('#devices');
+  box.innerHTML = '';
+  if (!links.length) {
+    box.innerHTML = '<div class="empty">No controllers connected. Close MagicLED first, then tap Connect.</div>';
+    return;
+  }
+  links.forEach((l, i) => {
+    const row = document.createElement('div');
+    row.className = 'device';
+    row.innerHTML = `
+      <span class="dot ${l.connected ? 'on' : ''}"></span>
+      <span class="name"></span>
+      <label><input type="checkbox" ${l.enabled ? 'checked' : ''}> Use</label>
+      <label>Order <select>${['RGB','RBG','GRB','GBR','BRG','BGR'].map(o =>
+        `<option ${o === (orders[l.name] || 'RGB') ? 'selected' : ''}>${o}</option>`).join('')}</select></label>
+      ${l.connected ? '' : '<button class="small" data-act="re">Reconnect</button>'}
+      <button class="small" data-act="rm">Remove</button>`;
+    row.querySelector('.name').textContent = l.name;
+    row.querySelector('input').onchange = e => { l.enabled = e.target.checked; };
+    row.querySelector('select').onchange = e => {
+      orders[l.name] = e.target.value; store.set('led.orders', orders); sendColor();
+    };
+    const re = row.querySelector('[data-act=re]');
+    if (re) re.onclick = () => connectLink(l);
+    row.querySelector('[data-act=rm]').onclick = () => {
+      try { if (l.device.gatt.connected) l.device.gatt.disconnect(); } catch (e) {}
+      links.splice(i, 1); renderDevices();
+    };
+    box.appendChild(row);
+  });
+}
+
+// ---------- Color wheel ----------
+const canvas = $('#wheelCanvas');
+const ctx = canvas.getContext('2d');
+const marker = $('#marker');
+
+function drawWheel() {
+  const size = canvas.clientWidth;
+  if (!size) return;
+  const N = Math.round(size * (window.devicePixelRatio || 1));
+  canvas.width = canvas.height = N;
+  const R = N / 2;
+  const img = ctx.createImageData(N, N);
+  const d = img.data;
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      const dx = x + 0.5 - R, dy = y + 0.5 - R;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      const i = (y * N + x) * 4;
+      if (dist > R) { d[i + 3] = 0; continue; }
+      const h = (Math.atan2(dy, dx) * 180 / Math.PI + 360) % 360;
+      const [r, g, b] = hsv2rgb(h, dist / R, 1);
+      d[i] = r; d[i + 1] = g; d[i + 2] = b;
+      d[i + 3] = Math.min(255, (R - dist) * 255); // soft edge
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  updateUI();
+}
+
+function pickFromEvent(e) {
+  const rect = canvas.getBoundingClientRect();
+  const R = rect.width / 2;
+  const dx = e.clientX - rect.left - R, dy = e.clientY - rect.top - R;
+  color.h = (Math.atan2(dy, dx) * 180 / Math.PI + 360) % 360;
+  color.s = Math.min(1, Math.sqrt(dx * dx + dy * dy) / R);
+  updateUI();
+  scheduleColor();
+}
+
+let dragging = false;
+canvas.addEventListener('pointerdown', e => { dragging = true; canvas.setPointerCapture(e.pointerId); pickFromEvent(e); });
+canvas.addEventListener('pointermove', e => { if (dragging) pickFromEvent(e); });
+canvas.addEventListener('pointerup', () => { dragging = false; store.set('led.color', color); });
+canvas.addEventListener('pointercancel', () => { dragging = false; });
+
+// ---------- Main UI sync ----------
+function updateUI() {
+  const rgb = hsv2rgb(color.h, color.s, color.v);
+  const hex = toHex(rgb);
+  const size = canvas.clientWidth, R = size / 2, a = color.h * Math.PI / 180;
+  marker.style.left = (R + Math.cos(a) * color.s * R) + 'px';
+  marker.style.top = (R + Math.sin(a) * color.s * R) + 'px';
+  marker.style.background = toHex(hsv2rgb(color.h, color.s, 1));
+  $('#preview').style.background = hex;
+  if (document.activeElement !== $('#hex')) $('#hex').value = hex;
+  $('#bri').value = Math.round(color.v * 100);
+  $('#briVal').textContent = Math.round(color.v * 100) + '%';
+}
+
+$('#bri').addEventListener('input', e => {
+  color.v = e.target.value / 100;
+  updateUI(); scheduleColor();
+});
+$('#bri').addEventListener('change', () => store.set('led.color', color));
+
+$('#hex').addEventListener('change', e => {
+  const rgb = parseHex(e.target.value);
+  if (!rgb) { log('Use a hex color like #FF8800'); updateUI(); return; }
+  const hsv = rgb2hsv(...rgb);
+  color = hsv.v ? hsv : { h: color.h, s: color.s, v: 0.01 };
+  store.set('led.color', color);
+  e.target.blur();
+  updateUI(); sendColor();
+});
+
+$('#powerBtn').onclick = () => sendToAll(packet(0, 0, 0, CMD_POWER));
+$('#addBtn').onclick = addDevice;
+
+// ---------- Presets ----------
+function renderPresets() {
+  const box = $('#presets');
+  box.innerHTML = '';
+  box.parentElement.classList.toggle('editing', editMode);
+  $('#noPresets').style.display = presets.length ? 'none' : 'block';
+  presets.forEach(p => {
+    const btn = document.createElement('button');
+    btn.className = 'preset';
+    btn.innerHTML = '<span class="sw"></span><span class="lbl"></span><span class="x">×</span>';
+    btn.querySelector('.sw').style.background = toHex(hsv2rgb(p.h, p.s, p.v));
+    btn.querySelector('.lbl').textContent = p.name;
+    btn.onclick = () => {
+      if (editMode) {
+        presets = presets.filter(q => q.id !== p.id);
+        store.set('led.presets', presets);
+        renderPresets();
+        log('Deleted ' + p.name);
+      } else {
+        color = { h: p.h, s: p.s, v: p.v };
+        store.set('led.color', color);
+        updateUI(); sendColor();
+        log('Applied ' + p.name);
+      }
+    };
+    box.appendChild(btn);
+  });
+}
+
+$('#saveBtn').onclick = () => {
+  const name = $('#presetName').value.trim() || toHex(hsv2rgb(color.h, color.s, color.v));
+  presets.push({ id: Date.now(), name, h: color.h, s: color.s, v: color.v });
+  store.set('led.presets', presets);
+  $('#presetName').value = '';
+  $('#presetName').blur();
+  renderPresets();
+  log('Saved ' + name);
+};
+
+$('#editBtn').onclick = () => {
+  editMode = !editMode;
+  $('#editBtn').textContent = editMode ? 'Done' : 'Edit';
+  renderPresets();
+  if (editMode) log('Tap a preset to delete it.');
+};
+
+// ---------- Backup ----------
+$('#exportBtn').onclick = async () => {
+  const text = JSON.stringify(presets);
+  $('#backup').value = text;
+  try { await navigator.clipboard.writeText(text); log('Presets copied to clipboard.'); }
+  catch (e) { $('#backup').select(); log('Select the text above and copy it.'); }
+};
+
+$('#importBtn').onclick = () => {
+  try {
+    const data = JSON.parse($('#backup').value);
+    if (!Array.isArray(data)) throw new Error();
+    const ok = data.filter(p => p && typeof p.h === 'number' && typeof p.s === 'number' && typeof p.v === 'number');
+    let added = 0;
+    ok.forEach((p, i) => {
+      if (presets.some(q => q.id === p.id)) return;
+      presets.push({ id: p.id || Date.now() + i, name: String(p.name || 'Preset').slice(0, 24), h: p.h, s: p.s, v: p.v });
+      added++;
+    });
+    store.set('led.presets', presets);
+    renderPresets();
+    log('Imported ' + added + ' preset(s).');
+  } catch (e) {
+    log('That doesn\'t look like a presets backup.');
+  }
+};
+
+// ---------- Raw bytes ----------
+$('#rawBtn').onclick = () => {
+  const hex = $('#raw').value.replace(/[\s,]/g, '').replace(/0x/gi, '');
+  if (!/^([0-9a-f]{2})+$/i.test(hex)) { log('Enter hex bytes, e.g. 38FF00001E83'); return; }
+  const bytes = new Uint8Array(hex.match(/../g).map(b => parseInt(b, 16)));
+  if (!links.some(l => l.connected && l.enabled)) { log('Connect a controller first.'); return; }
+  sendToAll(bytes);
+  log('Sent ' + hex.toUpperCase().match(/../g).join(' '));
+};
+
+// ---------- Start ----------
+window.addEventListener('resize', drawWheel);
+drawWheel();
+renderPresets();
+if (!navigator.bluetooth) log('Open this page in the Bluefy app to control your lights.');
+</script>
+</body>
+</html>
