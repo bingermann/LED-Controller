@@ -28,8 +28,14 @@
   select { padding:6px 8px; font-size:14px; }
 
   /* Devices */
-  .device { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:8px 0; border-top:1px solid var(--line); }
+  .device { padding:10px 0; border-top:1px solid var(--line); }
   .device:first-child { border-top:none; }
+  .device .top { display:flex; align-items:center; gap:8px; }
+  .device .ctrls { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:8px; }
+  .device .status { font-size:13px; color:var(--muted); }
+  .icon { margin-left:auto; background:none; border:none; padding:6px; color:var(--muted); line-height:0; }
+  .icon:active { color:var(--bad); }
+  .icon svg { width:20px; height:20px; }
   .dot { width:10px; height:10px; border-radius:50%; background:var(--bad); flex:none; }
   .dot.on { background:var(--ok); }
   .device .name { flex:1; min-width:100px; font-weight:600; }
@@ -83,7 +89,7 @@
         <button class="small" id="scanAllBtn">Not listed? Scan all devices</button>
       </div>
     </details>
-    <p class="hint">Colors go to every connected device with <b>Use</b> ticked. Tap Connect again to add another controller.</p>
+    <p class="hint">Colors and power go to every connected device with <b>Control</b> ticked. Unticked devices stay connected and keep their color. Tap Connect again to add another controller.</p>
   </section>
 
   <section class="card">
@@ -145,7 +151,7 @@
         <input type="text" id="raw" placeholder="Raw hex, e.g. A06904FF0000FF" autocomplete="off" autocapitalize="characters" spellcheck="false">
         <button id="rawBtn">Send</button>
       </div>
-      <p class="hint">Raw bytes go to every device with "Use" ticked, so untick the others first.<br>SP105E: 38 [b1] [b2] [b3] [cmd] 83, e.g. 38FF00001E83 = red, 38000000AA83 = power toggle.<br>SP611E: A0 [cmd] [length] [data], e.g. A06904FF0000FF = red, A0620101 = on, A0620100 = off.</p>
+      <p class="hint">Raw bytes go to every device with "Control" ticked, so untick the others first.<br>SP105E: 38 [b1] [b2] [b3] [cmd] 83, e.g. 38FF00001E83 = red, 38000000AA83 = power toggle.<br>SP611E: A0 [cmd] [length] [data], e.g. A06904FF0000FF = red, A0620101 = on, A0620100 = off.</p>
       <div id="diagLog" class="diaglog"></div>
     </details>
   </section>
@@ -189,7 +195,7 @@ let protos = store.get('led.protos', {});                  // command format per
 const links = [];
 let editMode = false;
 
-const VERSION = 'v7';
+const VERSION = 'v8';
 // Turn any thrown value (Error, string, null, plain object) into readable text.
 function errStr(e) {
   if (e == null) return String(e);
@@ -390,22 +396,32 @@ function displayName(l) {
   return same.length > 1 ? l.name + ' #' + (same.indexOf(l) + 1) : l.name;
 }
 
+const TRASH_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>';
+
 function deviceRow(l, isCurrent) {
   const row = document.createElement('div');
   row.className = 'device';
   row.innerHTML = `
-    <span class="dot ${l.connected ? 'on' : ''}"></span>
-    <span class="name"></span>
-    <label><input type="checkbox" ${l.enabled ? 'checked' : ''}> Use</label>
-    <label>Type <select data-k="proto">${Object.entries(PROTOCOLS).map(([k, v]) =>
-      `<option value="${k}" ${k === l.proto ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
-    <label>Order <select data-k="order">${['RGB','RBG','GRB','GBR','BRG','BGR'].map(o =>
-      `<option ${o === (orders[l.name] || 'RGB') ? 'selected' : ''}>${o}</option>`).join('')}</select></label>
-    ${isCurrent ? '' : '<button class="small" data-act="cur">Make current</button>'}
-    ${l.connected ? '' : '<button class="small" data-act="re">Reconnect</button>'}
-    <button class="small" data-act="rm">Remove</button>`;
+    <div class="top">
+      <span class="dot ${l.connected ? 'on' : ''}"></span>
+      <span class="name"></span>
+      <span class="status">${l.connected ? (l.enabled ? 'controlling' : 'connected, not controlling') : 'disconnected'}</span>
+      <button class="icon" data-act="rm" aria-label="Delete device" title="Delete device">${TRASH_SVG}</button>
+    </div>
+    <div class="ctrls">
+      <label><input type="checkbox" ${l.enabled ? 'checked' : ''}> Control</label>
+      <label>Type <select data-k="proto">${Object.entries(PROTOCOLS).map(([k, v]) =>
+        `<option value="${k}" ${k === l.proto ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      <label>Order <select data-k="order">${['RGB','RBG','GRB','GBR','BRG','BGR'].map(o =>
+        `<option ${o === (orders[l.name] || 'RGB') ? 'selected' : ''}>${o}</option>`).join('')}</select></label>
+      ${l.connected ? '<button class="small" data-act="only">Only this</button>' : ''}
+      ${isCurrent ? '' : '<button class="small" data-act="cur">Make current</button>'}
+      ${l.connected ? '<button class="small" data-act="dc">Disconnect</button>'
+                    : '<button class="small" data-act="re">Reconnect</button>'}
+    </div>`;
   row.querySelector('.name').textContent = displayName(l);
-  row.querySelector('input').onchange = e => { l.enabled = e.target.checked; };
+  // "Control" decides whether this device follows color/power changes. It stays connected either way.
+  row.querySelector('input').onchange = e => { l.enabled = e.target.checked; renderDevices(); };
   row.querySelector('[data-k=proto]').onchange = e => {
     protos[l.name] = e.target.value; store.set('led.protos', protos); l.needsSolid = true;
     log(l.name + ' set to ' + PROTOCOLS[e.target.value] + ' commands.');
@@ -413,13 +429,27 @@ function deviceRow(l, isCurrent) {
   row.querySelector('[data-k=order]').onchange = e => {
     orders[l.name] = e.target.value; store.set('led.orders', orders); sendColor();
   };
+  const only = row.querySelector('[data-act=only]');
+  if (only) only.onclick = () => {
+    links.forEach(x => { x.enabled = (x === l); });
+    renderDevices();
+    log('Controlling only ' + displayName(l) + '. Others stay connected.');
+  };
   const cur = row.querySelector('[data-act=cur]');
   if (cur) cur.onclick = () => setCurrent(l);
+  const dc = row.querySelector('[data-act=dc]');
+  if (dc) dc.onclick = () => {
+    try { l.device.gatt.disconnect(); } catch (e) {}
+    l.ch = null; l.queue = [];
+    log(displayName(l) + ' disconnected.');
+    renderDevices();
+  };
   const re = row.querySelector('[data-act=re]');
   if (re) re.onclick = () => connectLink(l);
   row.querySelector('[data-act=rm]').onclick = () => {
     try { if (l.device.gatt.connected) l.device.gatt.disconnect(); } catch (e) {}
     links.splice(links.indexOf(l), 1);
+    log(displayName(l) + ' deleted. Tap Connect to add it again.');
     if (l.device.id === currentId) setCurrent(links[0] || null);
     else renderDevices();
   };
