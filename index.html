@@ -68,30 +68,22 @@
 </head>
 <body>
 <main>
-  <div class="row spread">
-    <h1>LED Presets</h1>
-    <button class="primary" id="addBtn">+ Connect</button>
-  </div>
+  <h1>LED Presets</h1>
 
   <section class="card">
-    <h2>Devices</h2>
-    <div id="devices"><div class="empty">No controllers connected. Close MagicLED first, then tap Connect.</div></div>
-    <div class="row" style="margin-top:10px">
-      <button class="small" id="scanAllBtn">Not listed? Scan all devices</button>
+    <div class="row spread">
+      <h2 style="margin:0">Devices</h2>
+      <button class="primary" id="addBtn">+ Connect</button>
     </div>
-  </section>
-
-  <section class="card">
-    <details id="diagBox" open>
-      <summary>Diagnostics <span id="ver" style="font-weight:400"></span></summary>
-      <div class="row" style="flex-wrap:wrap">
-        <button class="small" id="checkBtn">Run check</button>
-        <button class="small" id="minimalBtn">Minimal scan</button>
-        <button class="small" id="liveScanBtn">Live scan</button>
-        <button class="small" id="clearLogBtn">Clear</button>
+    <div id="currentDevice" style="margin-top:10px"></div>
+    <details id="otherBox" style="margin-top:8px">
+      <summary>Other devices (<span id="devCount">0</span>)</summary>
+      <div id="deviceList"></div>
+      <div class="row" style="margin-top:10px">
+        <button class="small" id="scanAllBtn">Not listed? Scan all devices</button>
       </div>
-      <div id="diagLog" class="diaglog"></div>
     </details>
+    <p class="hint">Colors go to every connected device with <b>Use</b> ticked. Tap Connect again to add another controller.</p>
   </section>
 
   <section class="card">
@@ -110,23 +102,28 @@
     </div>
   </section>
 
-  <section class="card">
+  <section class="card" id="presetsCard">
     <div class="row spread">
-      <h2 style="margin:0">Presets</h2>
+      <h2 style="margin:0">Presets: <span id="groupName" style="color:var(--text)"></span></h2>
       <button class="small" id="editBtn">Edit</button>
     </div>
+    <p class="hint">Presets belong to the current device. Devices with the same name share them.</p>
     <div class="row" style="margin-top:10px">
       <input type="text" id="presetName" placeholder="Name (optional)" maxlength="24">
       <button class="primary" id="saveBtn">Save</button>
     </div>
     <div class="presets" id="presets"></div>
-    <div class="empty" id="noPresets" style="margin-top:10px">No presets yet. Pick a color and tap Save.</div>
+    <div class="empty" id="noPresets" style="margin-top:10px">No presets for this device yet. Pick a color and tap Save.</div>
+    <div id="legacyBox" style="display:none; margin-top:16px">
+      <div class="empty">Saved before per-device presets (tap to apply, then Save to keep it for this device)</div>
+      <div class="presets" id="legacyPresets"></div>
+    </div>
   </section>
 
   <section class="card">
     <details>
       <summary>Backup presets</summary>
-      <textarea id="backup" placeholder="Tap Export to get a copy of your presets, or paste a backup here and tap Import."></textarea>
+      <textarea id="backup" placeholder="Tap Export to get a copy of all your presets, or paste a backup here and tap Import."></textarea>
       <div class="row" style="margin-top:8px">
         <button id="exportBtn">Export</button>
         <button id="importBtn">Import</button>
@@ -136,13 +133,20 @@
   </section>
 
   <section class="card">
-    <details>
-      <summary>Advanced: send raw bytes</summary>
-      <div class="row">
-        <input type="text" id="raw" placeholder="38FF00001E83" autocomplete="off" autocapitalize="characters" spellcheck="false">
+    <details id="diagBox">
+      <summary>Diagnostics <span id="ver" style="font-weight:400"></span></summary>
+      <div class="row" style="flex-wrap:wrap">
+        <button class="small" id="checkBtn">Run check</button>
+        <button class="small" id="minimalBtn">Minimal scan</button>
+        <button class="small" id="liveScanBtn">Live scan</button>
+        <button class="small" id="clearLogBtn">Clear</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <input type="text" id="raw" placeholder="Raw hex, e.g. A06904FF0000FF" autocomplete="off" autocapitalize="characters" spellcheck="false">
         <button id="rawBtn">Send</button>
       </div>
-      <p class="hint">Sent to every device with "Use" ticked, so untick the others first.<br>SP105E: 38 [b1] [b2] [b3] [cmd] 83, e.g. 38FF00001E83 = red, 38000000AA83 = power toggle.<br>SP611E: A0 [cmd] [length] [data], e.g. A06904FF0000FF = red, A0620101 = on, A0620100 = off.</p>
+      <p class="hint">Raw bytes go to every device with "Use" ticked, so untick the others first.<br>SP105E: 38 [b1] [b2] [b3] [cmd] 83, e.g. 38FF00001E83 = red, 38000000AA83 = power toggle.<br>SP611E: A0 [cmd] [length] [data], e.g. A06904FF0000FF = red, A0620101 = on, A0620100 = off.</p>
+      <div id="diagLog" class="diaglog"></div>
     </details>
   </section>
 
@@ -176,13 +180,16 @@ const store = {
 };
 
 let color = store.get('led.color', { h: 0, s: 1, v: 1 });   // HSV: h 0-360, s 0-1, v 0-1
-let presets = store.get('led.presets', []);
+let groups = store.get('led.groups', {});                  // presets per device name: { "SP611E": [...] }
+let legacy = store.get('led.presets', []);                 // presets saved before v7 (not tied to a device)
+let lastGroup = store.get('led.lastGroup', null);          // device name to show presets for when nothing is connected
+let currentId = null;                                      // device.id of the "current" device
 let orders = store.get('led.orders', {});
-let protos = store.get('led.protos', {});                  // command format per device name                  // color channel order per device name
+let protos = store.get('led.protos', {});                  // command format per device name
 const links = [];
 let editMode = false;
 
-const VERSION = 'v6';
+const VERSION = 'v7';
 // Turn any thrown value (Error, string, null, plain object) into readable text.
 function errStr(e) {
   if (e == null) return String(e);
@@ -320,6 +327,7 @@ async function addDevice(mode) {
   let link = links.find(l => l.device.id === device.id);
   if (!link) { link = new Link(device); links.push(link); }
   await connectLink(link);
+  setCurrent(link);   // the device you just connected becomes the current one
 }
 
 async function connectLink(link) {
@@ -366,43 +374,69 @@ function scheduleColor() {
 }
 
 // ---------- Devices UI ----------
+function currentLink() { return links.find(l => l.device.id === currentId) || null; }
+function groupKey() { const c = currentLink(); return c ? c.name : (lastGroup || 'General'); }
+
+function setCurrent(link) {
+  currentId = link ? link.device.id : null;
+  if (link) { lastGroup = link.name; store.set('led.lastGroup', lastGroup); }
+  renderDevices();
+  renderPresets();
+}
+
+// Two controllers with the same name get "#1", "#2" so you can tell them apart.
+function displayName(l) {
+  const same = links.filter(x => x.name === l.name);
+  return same.length > 1 ? l.name + ' #' + (same.indexOf(l) + 1) : l.name;
+}
+
+function deviceRow(l, isCurrent) {
+  const row = document.createElement('div');
+  row.className = 'device';
+  row.innerHTML = `
+    <span class="dot ${l.connected ? 'on' : ''}"></span>
+    <span class="name"></span>
+    <label><input type="checkbox" ${l.enabled ? 'checked' : ''}> Use</label>
+    <label>Type <select data-k="proto">${Object.entries(PROTOCOLS).map(([k, v]) =>
+      `<option value="${k}" ${k === l.proto ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    <label>Order <select data-k="order">${['RGB','RBG','GRB','GBR','BRG','BGR'].map(o =>
+      `<option ${o === (orders[l.name] || 'RGB') ? 'selected' : ''}>${o}</option>`).join('')}</select></label>
+    ${isCurrent ? '' : '<button class="small" data-act="cur">Make current</button>'}
+    ${l.connected ? '' : '<button class="small" data-act="re">Reconnect</button>'}
+    <button class="small" data-act="rm">Remove</button>`;
+  row.querySelector('.name').textContent = displayName(l);
+  row.querySelector('input').onchange = e => { l.enabled = e.target.checked; };
+  row.querySelector('[data-k=proto]').onchange = e => {
+    protos[l.name] = e.target.value; store.set('led.protos', protos); l.needsSolid = true;
+    log(l.name + ' set to ' + PROTOCOLS[e.target.value] + ' commands.');
+  };
+  row.querySelector('[data-k=order]').onchange = e => {
+    orders[l.name] = e.target.value; store.set('led.orders', orders); sendColor();
+  };
+  const cur = row.querySelector('[data-act=cur]');
+  if (cur) cur.onclick = () => setCurrent(l);
+  const re = row.querySelector('[data-act=re]');
+  if (re) re.onclick = () => connectLink(l);
+  row.querySelector('[data-act=rm]').onclick = () => {
+    try { if (l.device.gatt.connected) l.device.gatt.disconnect(); } catch (e) {}
+    links.splice(links.indexOf(l), 1);
+    if (l.device.id === currentId) setCurrent(links[0] || null);
+    else renderDevices();
+  };
+  return row;
+}
+
 function renderDevices() {
-  const box = $('#devices');
-  box.innerHTML = '';
-  if (!links.length) {
-    box.innerHTML = '<div class="empty">No controllers connected. Close MagicLED first, then tap Connect.</div>';
-    return;
-  }
-  links.forEach((l, i) => {
-    const row = document.createElement('div');
-    row.className = 'device';
-    row.innerHTML = `
-      <span class="dot ${l.connected ? 'on' : ''}"></span>
-      <span class="name"></span>
-      <label><input type="checkbox" ${l.enabled ? 'checked' : ''}> Use</label>
-      <label>Type <select data-k="proto">${Object.entries(PROTOCOLS).map(([k, v]) =>
-        `<option value="${k}" ${k === l.proto ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
-      <label>Order <select data-k="order">${['RGB','RBG','GRB','GBR','BRG','BGR'].map(o =>
-        `<option ${o === (orders[l.name] || 'RGB') ? 'selected' : ''}>${o}</option>`).join('')}</select></label>
-      ${l.connected ? '' : '<button class="small" data-act="re">Reconnect</button>'}
-      <button class="small" data-act="rm">Remove</button>`;
-    row.querySelector('.name').textContent = l.name;
-    row.querySelector('input').onchange = e => { l.enabled = e.target.checked; };
-    row.querySelector('[data-k=proto]').onchange = e => {
-      protos[l.name] = e.target.value; store.set('led.protos', protos); l.needsSolid = true;
-      log(l.name + ' set to ' + PROTOCOLS[e.target.value] + ' commands.');
-    };
-    row.querySelector('[data-k=order]').onchange = e => {
-      orders[l.name] = e.target.value; store.set('led.orders', orders); sendColor();
-    };
-    const re = row.querySelector('[data-act=re]');
-    if (re) re.onclick = () => connectLink(l);
-    row.querySelector('[data-act=rm]').onclick = () => {
-      try { if (l.device.gatt.connected) l.device.gatt.disconnect(); } catch (e) {}
-      links.splice(i, 1); renderDevices();
-    };
-    box.appendChild(row);
-  });
+  const cur = currentLink();
+  const curBox = $('#currentDevice'), list = $('#deviceList');
+  curBox.innerHTML = '';
+  list.innerHTML = '';
+  if (cur) curBox.appendChild(deviceRow(cur, true));
+  else curBox.innerHTML = '<div class="empty">No controllers connected. Close MagicLED first, then tap Connect.</div>';
+  const others = links.filter(l => l !== cur);
+  others.forEach(l => list.appendChild(deviceRow(l, false)));
+  if (!others.length) list.innerHTML = '<div class="empty">No other devices connected.</div>';
+  $('#devCount').textContent = others.length;
 }
 
 // ---------- Color wheel ----------
@@ -485,43 +519,58 @@ $('#addBtn').onclick = () => addDevice('filtered');
 $('#scanAllBtn').onclick = () => addDevice('all');
 $('#minimalBtn').onclick = () => addDevice('minimal');
 
-// ---------- Presets ----------
+// ---------- Presets (grouped by device name) ----------
+const groupList = () => groups[groupKey()] || [];
+const saveGroups = () => store.set('led.groups', groups);
+
+function applyPreset(p) {
+  color = { h: p.h, s: p.s, v: p.v };
+  store.set('led.color', color);
+  updateUI(); sendColor();
+  log('Applied ' + p.name);
+}
+
+function presetButton(p, onDelete) {
+  const btn = document.createElement('button');
+  btn.className = 'preset';
+  btn.innerHTML = '<span class="sw"></span><span class="lbl"></span><span class="x">×</span>';
+  btn.querySelector('.sw').style.background = toHex(hsv2rgb(p.h, p.s, p.v));
+  btn.querySelector('.lbl').textContent = p.name;
+  btn.onclick = () => {
+    if (editMode) { onDelete(); renderPresets(); log('Deleted ' + p.name); }
+    else applyPreset(p);
+  };
+  return btn;
+}
+
 function renderPresets() {
+  const key = groupKey();
+  $('#groupName').textContent = key;
+  $('#presetsCard').classList.toggle('editing', editMode);
   const box = $('#presets');
   box.innerHTML = '';
-  box.parentElement.classList.toggle('editing', editMode);
-  $('#noPresets').style.display = presets.length ? 'none' : 'block';
-  presets.forEach(p => {
-    const btn = document.createElement('button');
-    btn.className = 'preset';
-    btn.innerHTML = '<span class="sw"></span><span class="lbl"></span><span class="x">×</span>';
-    btn.querySelector('.sw').style.background = toHex(hsv2rgb(p.h, p.s, p.v));
-    btn.querySelector('.lbl').textContent = p.name;
-    btn.onclick = () => {
-      if (editMode) {
-        presets = presets.filter(q => q.id !== p.id);
-        store.set('led.presets', presets);
-        renderPresets();
-        log('Deleted ' + p.name);
-      } else {
-        color = { h: p.h, s: p.s, v: p.v };
-        store.set('led.color', color);
-        updateUI(); sendColor();
-        log('Applied ' + p.name);
-      }
-    };
-    box.appendChild(btn);
-  });
+  const list = groupList();
+  $('#noPresets').style.display = list.length ? 'none' : 'block';
+  list.forEach(p => box.appendChild(presetButton(p, () => {
+    groups[key] = groupList().filter(q => q.id !== p.id); saveGroups();
+  })));
+  const lb = $('#legacyPresets');
+  lb.innerHTML = '';
+  $('#legacyBox').style.display = legacy.length ? 'block' : 'none';
+  legacy.forEach(p => lb.appendChild(presetButton(p, () => {
+    legacy = legacy.filter(q => q.id !== p.id); store.set('led.presets', legacy);
+  })));
 }
 
 $('#saveBtn').onclick = () => {
+  const key = groupKey();
   const name = $('#presetName').value.trim() || toHex(hsv2rgb(color.h, color.s, color.v));
-  presets.push({ id: Date.now(), name, h: color.h, s: color.s, v: color.v });
-  store.set('led.presets', presets);
+  groups[key] = [...groupList(), { id: Date.now(), name, h: color.h, s: color.s, v: color.v }];
+  saveGroups();
   $('#presetName').value = '';
   $('#presetName').blur();
   renderPresets();
-  log('Saved ' + name);
+  log('Saved ' + name + ' for ' + key);
 };
 
 $('#editBtn').onclick = () => {
@@ -531,26 +580,39 @@ $('#editBtn').onclick = () => {
   if (editMode) log('Tap a preset to delete it.');
 };
 
-// ---------- Backup ----------
+// ---------- Backup (all devices) ----------
 $('#exportBtn').onclick = async () => {
-  const text = JSON.stringify(presets);
+  const text = JSON.stringify({ version: 2, groups, legacy });
   $('#backup').value = text;
   try { await navigator.clipboard.writeText(text); log('Presets copied to clipboard.'); }
   catch (e) { $('#backup').select(); log('Select the text above and copy it.'); }
 };
 
 $('#importBtn').onclick = () => {
+  const valid = p => p && typeof p.h === 'number' && typeof p.s === 'number' && typeof p.v === 'number';
+  const clean = (p, i) => ({ id: p.id || Date.now() + i, name: String(p.name || 'Preset').slice(0, 24), h: p.h, s: p.s, v: p.v });
+  let added = 0;
+  const mergeInto = (list, arr) => {
+    arr.filter(valid).forEach((p, i) => {
+      if (list.some(q => q.id === p.id)) return;
+      list.push(clean(p, i)); added++;
+    });
+    return list;
+  };
   try {
     const data = JSON.parse($('#backup').value);
-    if (!Array.isArray(data)) throw new Error();
-    const ok = data.filter(p => p && typeof p.h === 'number' && typeof p.s === 'number' && typeof p.v === 'number');
-    let added = 0;
-    ok.forEach((p, i) => {
-      if (presets.some(q => q.id === p.id)) return;
-      presets.push({ id: p.id || Date.now() + i, name: String(p.name || 'Preset').slice(0, 24), h: p.h, s: p.s, v: p.v });
-      added++;
-    });
-    store.set('led.presets', presets);
+    if (Array.isArray(data)) {
+      // Old-style backup (a plain list): add it to the current device.
+      groups[groupKey()] = mergeInto(groupList(), data);
+    } else if (data && data.groups && typeof data.groups === 'object') {
+      Object.entries(data.groups).forEach(([k, arr]) => {
+        if (Array.isArray(arr)) groups[k] = mergeInto(groups[k] || [], arr);
+      });
+      if (Array.isArray(data.legacy)) { legacy = mergeInto(legacy, data.legacy); store.set('led.presets', legacy); }
+    } else {
+      throw new Error('not a backup');
+    }
+    saveGroups();
     renderPresets();
     log('Imported ' + added + ' preset(s).');
   } catch (e) {
@@ -634,6 +696,7 @@ $('#clearLogBtn').onclick = () => { $('#diagLog').innerHTML = ''; };
 $('#ver').textContent = '(' + VERSION + ')';
 window.addEventListener('resize', drawWheel);
 drawWheel();
+renderDevices();
 renderPresets();
 runCheck();
 </script>
