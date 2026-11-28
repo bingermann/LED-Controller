@@ -32,6 +32,7 @@
   .device:first-child { border-top:none; }
   .device .top { display:flex; align-items:center; gap:8px; }
   .device .ctrls { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:8px; }
+  .device .name { cursor:pointer; }
   .device .status { font-size:13px; color:var(--muted); }
   .icon { margin-left:auto; background:none; border:none; padding:6px; color:var(--muted); line-height:0; }
   .icon:active { color:var(--bad); }
@@ -113,7 +114,7 @@
       <h2 style="margin:0">Presets: <span id="groupName" style="color:var(--text)"></span></h2>
       <button class="small" id="editBtn">Edit</button>
     </div>
-    <p class="hint">Presets belong to the current device. Devices with the same name share them.</p>
+    <p class="hint">Presets follow the device you last connected, ticked, or tapped. Devices with the same name share them.</p>
     <div class="row" style="margin-top:10px">
       <input type="text" id="presetName" placeholder="Name (optional)" maxlength="24">
       <button class="primary" id="saveBtn">Save</button>
@@ -195,7 +196,7 @@ let protos = store.get('led.protos', {});                  // command format per
 const links = [];
 let editMode = false;
 
-const VERSION = 'v8';
+const VERSION = 'v9';
 // Turn any thrown value (Error, string, null, plain object) into readable text.
 function errStr(e) {
   if (e == null) return String(e);
@@ -415,13 +416,20 @@ function deviceRow(l, isCurrent) {
       <label>Order <select data-k="order">${['RGB','RBG','GRB','GBR','BRG','BGR'].map(o =>
         `<option ${o === (orders[l.name] || 'RGB') ? 'selected' : ''}>${o}</option>`).join('')}</select></label>
       ${l.connected ? '<button class="small" data-act="only">Only this</button>' : ''}
-      ${isCurrent ? '' : '<button class="small" data-act="cur">Make current</button>'}
       ${l.connected ? '<button class="small" data-act="dc">Disconnect</button>'
                     : '<button class="small" data-act="re">Reconnect</button>'}
     </div>`;
   row.querySelector('.name').textContent = displayName(l);
+  // Tapping a device's name makes it the current one (its presets are shown).
+  row.querySelector('.name').onclick = () => setCurrent(l);
   // "Control" decides whether this device follows color/power changes. It stays connected either way.
-  row.querySelector('input').onchange = e => { l.enabled = e.target.checked; renderDevices(); };
+  row.querySelector('input').onchange = e => {
+    l.enabled = e.target.checked;
+    if (l.enabled) return setCurrent(l);   // ticking a device makes it current
+    // Unticking the current device: presets follow another controlled device, if any.
+    const next = links.find(x => x !== l && x.enabled);
+    if (l.device.id === currentId && next) setCurrent(next); else renderDevices();
+  };
   row.querySelector('[data-k=proto]').onchange = e => {
     protos[l.name] = e.target.value; store.set('led.protos', protos); l.needsSolid = true;
     log(l.name + ' set to ' + PROTOCOLS[e.target.value] + ' commands.');
@@ -432,11 +440,9 @@ function deviceRow(l, isCurrent) {
   const only = row.querySelector('[data-act=only]');
   if (only) only.onclick = () => {
     links.forEach(x => { x.enabled = (x === l); });
-    renderDevices();
+    setCurrent(l);
     log('Controlling only ' + displayName(l) + '. Others stay connected.');
   };
-  const cur = row.querySelector('[data-act=cur]');
-  if (cur) cur.onclick = () => setCurrent(l);
   const dc = row.querySelector('[data-act=dc]');
   if (dc) dc.onclick = () => {
     try { l.device.gatt.disconnect(); } catch (e) {}
