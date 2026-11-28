@@ -86,6 +86,7 @@
       <summary>Diagnostics <span id="ver" style="font-weight:400"></span></summary>
       <div class="row" style="flex-wrap:wrap">
         <button class="small" id="checkBtn">Run check</button>
+        <button class="small" id="minimalBtn">Minimal scan</button>
         <button class="small" id="liveScanBtn">Live scan</button>
         <button class="small" id="clearLogBtn">Clear</button>
       </div>
@@ -150,8 +151,9 @@
 
 <script>
 // ---------- Protocol ----------
-const SERVICE = 0xffe0;
-const CHAR = 0xffe1;
+// Full 128-bit UUID strings (some iOS Web Bluetooth browsers reject the short numeric form).
+const SERVICE = '0000ffe0-0000-1000-8000-00805f9b34fb';
+const CHAR = '0000ffe1-0000-1000-8000-00805f9b34fb';
 const CMD_COLOR = 0x1e;
 const CMD_POWER = 0xaa;
 const packet = (d1, d2, d3, cmd) => new Uint8Array([0x38, d1, d2, d3, cmd, 0x83]);
@@ -168,7 +170,14 @@ let orders = store.get('led.orders', {});                  // color channel orde
 const links = [];
 let editMode = false;
 
-const VERSION = 'v3';
+const VERSION = 'v4';
+// Turn any thrown value (Error, string, null, plain object) into readable text.
+function errStr(e) {
+  if (e == null) return String(e);
+  if (typeof e === 'string') return e;
+  if (e.name || e.message) return (e.name || 'Error') + ': ' + (e.message || '(no message)');
+  try { return JSON.stringify(e); } catch (x) { return String(e); }
+}
 const $ = s => document.querySelector(s);
 
 // Every message goes to the status line AND the diagnostics list.
@@ -272,21 +281,22 @@ const DEVICE_FILTERS = [
   { namePrefix: 'Sp' }
 ];
 
-async function addDevice(showAll) {
+async function addDevice(mode) {
+  const showAll = mode === 'all';
   if (!navigator.bluetooth) {
     log('No Bluetooth access here. Open this page in the Bluefy app.');
     return;
   }
   let device;
   try {
-    const opts = showAll
-      ? { acceptAllDevices: true, optionalServices: [SERVICE] }
+    const opts = mode === 'minimal' ? { acceptAllDevices: true }
+      : showAll ? { acceptAllDevices: true, optionalServices: [SERVICE] }
       : { filters: DEVICE_FILTERS, optionalServices: [SERVICE] };
-    log((showAll ? 'Scan all tapped' : 'Connect tapped') + ', calling requestDevice…');
+    log(mode + ' tapped, requestDevice(' + JSON.stringify(opts) + ')');
     device = await navigator.bluetooth.requestDevice(opts);
     log('Picked: ' + (device.name || '(no name)') + '  id=' + device.id, 'good');
   } catch (e) {
-    log('requestDevice failed: ' + e.name + ': ' + e.message, 'err');
+    log('requestDevice failed: ' + errStr(e) + '  [type=' + typeof e + ']', 'err');
     return;
   }
   let link = links.find(l => l.device.id === device.id);
@@ -300,7 +310,7 @@ async function connectLink(link) {
     await link.open();
     log(link.name + ' connected, FFE1 ready.', 'good');
   } catch (e) {
-    log(link.name + ': ' + e.name + ': ' + e.message, 'err');
+    log(link.name + ': ' + errStr(e), 'err');
   }
   renderDevices();
 }
@@ -434,8 +444,9 @@ $('#hex').addEventListener('change', e => {
 });
 
 $('#powerBtn').onclick = () => sendToAll(packet(0, 0, 0, CMD_POWER));
-$('#addBtn').onclick = () => addDevice(false);
-$('#scanAllBtn').onclick = () => addDevice(true);
+$('#addBtn').onclick = () => addDevice('filtered');
+$('#scanAllBtn').onclick = () => addDevice('all');
+$('#minimalBtn').onclick = () => addDevice('minimal');
 
 // ---------- Presets ----------
 function renderPresets() {
@@ -536,7 +547,7 @@ async function runCheck() {
       const a = await bt.getAvailability();
       log('Bluetooth available to page: ' + a, a ? 'good' : 'err');
       if (!a) log('Turn on Bluetooth, and check iPhone Settings > Bluefy > Bluetooth.', 'err');
-    } catch (e) { log('getAvailability failed: ' + e.name + ': ' + e.message, 'err'); }
+    } catch (e) { log('getAvailability failed: ' + errStr(e), 'err'); }
   } else {
     log('getAvailability: not supported');
   }
@@ -544,7 +555,7 @@ async function runCheck() {
     try {
       const list = await bt.getDevices();
       log('Previously allowed devices: ' + (list.length ? list.map(d => d.name || d.id).join(', ') : 'none'));
-    } catch (e) { log('getDevices failed: ' + e.name + ': ' + e.message, 'err'); }
+    } catch (e) { log('getDevices failed: ' + errStr(e), 'err'); }
   }
 }
 
@@ -574,7 +585,7 @@ async function liveScan() {
     $('#liveScanBtn').textContent = 'Stop scan';
     log('Live scan running: nearby devices will appear here.');
   } catch (e) {
-    log('Live scan failed: ' + e.name + ': ' + e.message, 'err');
+    log('Live scan failed: ' + errStr(e), 'err');
   }
 }
 
