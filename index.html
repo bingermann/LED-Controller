@@ -71,6 +71,9 @@
   <section class="card">
     <h2>Devices</h2>
     <div id="devices"><div class="empty">No controllers connected. Close MagicLED first, then tap Connect.</div></div>
+    <div class="row" style="margin-top:10px">
+      <button class="small" id="scanAllBtn">Not listed? Scan all devices</button>
+    </div>
   </section>
 
   <section class="card">
@@ -229,16 +232,29 @@ class Link {
   }
 }
 
-async function addDevice() {
+// Look for the controller by its service or by a name starting with "SP".
+// Filters are OR'd: a device matching any one of them is listed.
+const DEVICE_FILTERS = [
+  { services: [SERVICE] },
+  { namePrefix: 'SP' },
+  { namePrefix: 'sp' },
+  { namePrefix: 'Sp' }
+];
+
+async function addDevice(showAll) {
   if (!navigator.bluetooth) {
     log('No Bluetooth access here. Open this page in the Bluefy app.');
     return;
   }
   let device;
   try {
-    device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [SERVICE] });
+    const opts = showAll
+      ? { acceptAllDevices: true, optionalServices: [SERVICE] }
+      : { filters: DEVICE_FILTERS, optionalServices: [SERVICE] };
+    log(showAll ? 'Scanning for all devices…' : 'Scanning for LED controllers…');
+    device = await navigator.bluetooth.requestDevice(opts);
   } catch (e) {
-    log('No device picked.');
+    log('No device picked (' + e.name + ': ' + e.message + ')');
     return;
   }
   let link = links.find(l => l.device.id === device.id);
@@ -386,7 +402,8 @@ $('#hex').addEventListener('change', e => {
 });
 
 $('#powerBtn').onclick = () => sendToAll(packet(0, 0, 0, CMD_POWER));
-$('#addBtn').onclick = addDevice;
+$('#addBtn').onclick = () => addDevice(false);
+$('#scanAllBtn').onclick = () => addDevice(true);
 
 // ---------- Presets ----------
 function renderPresets() {
