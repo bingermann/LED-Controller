@@ -21,6 +21,7 @@
   button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
   button.small { padding:6px 10px; font-size:14px; }
   button:active { opacity:.7; }
+  button:disabled, input:disabled { opacity:.4; }
   input[type=text], textarea, select { font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--line);
          border-radius:10px; padding:10px; -webkit-user-select:text; user-select:text; }
   input[type=text] { width:100%; }
@@ -62,6 +63,13 @@
   .editing .preset .sw { animation: wiggle .3s infinite alternate; }
   @keyframes wiggle { from { transform:rotate(-3deg); } to { transform:rotate(3deg); } }
 
+  .tabs { display:flex; gap:6px; overflow-x:auto; padding:2px 0 8px; -webkit-overflow-scrolling:touch; }
+  .tabs button { flex:none; padding:6px 12px; font-size:14px; border-radius:999px; }
+  .tabs button.active { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .fxgrid { display:grid; grid-template-columns:1fr 1fr; gap:8px; max-height:320px; overflow-y:auto; }
+  .fx { display:flex; flex-direction:column; gap:6px; text-align:left; padding:8px; font-size:13px; }
+  .fx .bar { height:10px; border-radius:5px; }
+  .fx.active { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
   details summary { color:var(--muted); font-weight:600; cursor:pointer; }
   details[open] summary { margin-bottom:10px; }
   .log { font-size:13px; color:var(--muted); font-family:ui-monospace, Menlo, monospace; min-height:1.4em; }
@@ -90,22 +98,43 @@
         <button class="small" id="scanAllBtn">Not listed? Scan all devices</button>
       </div>
     </details>
+    <p class="hint">Colors and power go to every connected device with <b>Control</b> ticked. Unticked devices stay connected and keep their color. Tap Connect again to add another controller.</p>
   </section>
 
   <section class="card">
-    <div class="wheel" id="wheel">
-      <canvas id="wheelCanvas"></canvas>
-      <div class="marker" id="marker"></div>
-    </div>
     <div class="row">
       <div class="preview" id="preview"></div>
       <input type="text" id="hex" maxlength="7" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="#FF0000">
-      <button id="powerBtn" title="Toggle power">⏻</button>
+      <button id="powerBtn" title="Power on/off">⏻</button>
     </div>
     <div style="margin-top:14px">
       <div class="row spread"><span class="empty">Brightness</span><span class="empty" id="briVal">100%</span></div>
       <input type="range" id="bri" min="1" max="100" value="100">
     </div>
+    <div class="wheel" id="wheel" style="margin-top:18px">
+      <canvas id="wheelCanvas"></canvas>
+      <div class="marker" id="marker"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <details id="fxBox">
+      <summary>Moving effects <span style="font-weight:400">(SP611E)</span></summary>
+      <div class="tabs" id="fxTabs"></div>
+      <div class="fxgrid" id="fxGrid"></div>
+      <div style="margin-top:14px">
+        <div class="row spread"><span class="empty">Speed</span><span class="empty" id="fxSpeedVal"></span></div>
+        <input type="range" id="fxSpeed" min="1" max="10" value="5">
+      </div>
+      <div style="margin-top:10px">
+        <div class="row spread"><span class="empty">Length</span><span class="empty" id="fxLenVal"></span></div>
+        <input type="range" id="fxLen" min="1" max="150" value="50">
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button class="primary" id="fxSaveBtn" style="flex:1">Save effect as preset</button>
+      </div>
+      <p class="hint">Effects only go to SP611E devices with Control ticked. Pick a color on the wheel to go back to a solid color.</p>
+    </details>
   </section>
 
   <section class="card" id="presetsCard">
@@ -174,8 +203,47 @@ const a0 = (op, ...data) => new Uint8Array([0xa0, op, data.length, ...data]);
 const SP6 = {
   power: on => a0(0x62, on ? 1 : 0),          // A0 62 01 01 / A0 62 01 00
   solid: () => a0(0x63, 0xbe),                // A0 63 01 BE  = solid color mode
-  color: (r, g, b) => a0(0x69, r, g, b, 0xff) // A0 69 04 R G B FF
+  color: (r, g, b) => a0(0x69, r, g, b, 0xff), // A0 69 04 R G B FF
+  // From public SP611E documentation (not yet hand-tested on Björn's devices):
+  effect: id => a0(0x63, id),                                     // A0 63 01 <effect 1-142>
+  speed: v => a0(0x67, Math.max(1, Math.min(10, v))),             // A0 67 01 <1-10>
+  length: v => a0(0x68, Math.max(1, Math.min(150, v))),           // A0 68 01 <1-150>
+  brightness: v => a0(0x66, Math.max(1, Math.min(255, v)))        // A0 66 01 <1-255>
 };
+
+// The 142 SP611E moving effects, in the controller's own order (effect id = position, starting at 1).
+// Names follow the BanlanX app.
+const FX_COLORS = { R: ['Red', '#ff2a2a'], G: ['Green', '#22e05a'], B: ['Blue', '#2f6bff'], Y: ['Yellow', '#ffd21f'],
+                    C: ['Cyan', '#1fe0ff'], P: ['Purple', '#b53dff'], W: ['White', '#f4f4f4'] };
+const RAINBOW = ['#ff2a2a', '#ff9a1f', '#ffd21f', '#22e05a', '#1fe0ff', '#2f6bff', '#b53dff'];
+const EFFECTS = (() => {
+  const list = [], SEVEN = 'RGBYCPW';
+  const nm = (keys, sep = ' ') => [...keys].map(k => FX_COLORS[k][0]).join(sep);
+  const hx = keys => [...keys].map(k => FX_COLORS[k][1]);
+  const pairs = []; for (let i = 0; i < 7; i++) for (let j = i + 1; j < 7; j++) pairs.push(SEVEN[i] + SEVEN[j]);
+  const add = (name, cat, colors = RAINBOW) => list.push({ id: list.length + 1, name, cat, colors });
+  ['Rainbow', 'Rainbow Meteor', 'Rainbow Stars', 'Rainbow Spin'].forEach(n => add(n, 'Rainbow'));
+  ['RY', 'RP', 'GY', 'GC', 'BP', 'BC'].forEach(p => add(nm(p) + ' Fire', 'Fire', hx(p)));
+  [...SEVEN].forEach(c => add(nm(c) + ' Comet', 'Comet', ['#000', ...hx(c)]));
+  [...SEVEN].forEach(c => add(nm(c) + ' Meteor', 'Meteor', ['#000', ...hx(c), '#000']));
+  pairs.forEach(p => add(nm(p) + ' Gradual Snake', 'Snake', hx(p)));
+  [...SEVEN].forEach(c => add(nm(c) + ' Wave', 'Wave', ['#000', ...hx(c), '#000']));
+  pairs.forEach(p => add(nm(p) + ' Wave', 'Wave', hx(p)));
+  [...SEVEN].forEach(c => add(nm(c) + ' Stars', 'Stars', ['#000', ...hx(c), '#000', ...hx(c)]));
+  [...SEVEN.slice(0, 6)].forEach(c => add(nm(c) + ' Background Stars', 'Stars', hx(c + c)));
+  [...SEVEN].forEach(c => add(nm(c) + ' White Background Stars', 'Stars', hx(c + 'W' + c)));
+  [...SEVEN].forEach(c => add(nm(c) + ' Breath', 'Breath', ['#000', ...hx(c), '#000']));
+  [...SEVEN].forEach(c => add(nm(c) + ' Stacking', 'Stacking', ['#000', ...hx(c)]));
+  add('Full Color Stack', 'Stacking');
+  ['RG', 'GB', 'BY', 'YC', 'CP', 'PW'].forEach(p => add(nm(p, ' to ') + ' Stack', 'Stacking', hx(p)));
+  ['RBW', 'GYW', 'RGW', 'RY', 'RW', 'GW'].forEach(p => add(nm(p) + ' Snake', 'Snake', hx(p)));
+  ['Comet Spin', 'Dot Spin', 'Segment Spin'].forEach(label =>
+    [...SEVEN].forEach(c => add(nm(c) + ' ' + label, 'Spin', ['#000', ...hx(c), '#000'])));
+  add('Gradient', 'Rainbow');
+  return list;
+})();
+const FX_CATS = [...new Set(EFFECTS.map(e => e.cat))];
+const fxGradient = colors => colors.length > 1 ? `linear-gradient(90deg, ${colors.join(', ')})` : colors[0];
 const PROTOCOLS = { sp105e: 'SP105E', sp6xx: 'SP611E' };
 const guessProtocol = name => /^sp6/i.test(name || '') ? 'sp6xx' : 'sp105e';
 
@@ -189,13 +257,15 @@ let color = store.get('led.color', { h: 0, s: 1, v: 1 });   // HSV: h 0-360, s 0
 let groups = store.get('led.groups', {});                  // presets per device name: { "SP611E": [...] }
 let legacy = store.get('led.presets', []);                 // presets saved before v7 (not tied to a device)
 let lastGroup = store.get('led.lastGroup', null);          // device name to show presets for when nothing is connected
-let currentId = null;                                      // device.id of the "current" device
+let currentId = null;
+let fx = store.get('led.fx', { id: 1, speed: 5, length: 50 });   // last-used effect settings
+let fxCat = store.get('led.fxCat', 'Rainbow');                                      // device.id of the "current" device
 let orders = store.get('led.orders', {});
 let protos = store.get('led.protos', {});                  // command format per device name
 const links = [];
 let editMode = false;
 
-const VERSION = 'v9';
+const VERSION = 'v11';
 // Turn any thrown value (Error, string, null, plain object) into readable text.
 function errStr(e) {
   if (e == null) return String(e);
@@ -255,10 +325,11 @@ class Link {
     this.enabled = true;
     this.powerOn = true;      // assumed on; only used for SP611E (separate on/off commands)
     this.needsSolid = true;   // SP611E: switch to solid-color mode before the first color
+    this.mode = 'solid';      // 'solid' or 'effect' (SP611E)
     device.addEventListener('gattserverdisconnected', () => {
       this.ch = null; this.queue = [];
       log(this.name + ' disconnected');
-      renderDevices();
+      onLinkChanged();
     });
   }
   get connected() { return !!(this.ch && this.device.gatt.connected); }
@@ -344,20 +415,27 @@ async function connectLink(link) {
   } catch (e) {
     log(link.name + ': ' + errStr(e), 'err');
   }
-  renderDevices();
+  onLinkChanged();
 }
 
 function sendToAll(bytes, key) { links.forEach(l => l.send(bytes, key)); }
 
-function sendColor() {
+// fromBrightness: the brightness slider moved. SP611Es running an effect get a brightness
+// command instead of a color, so the effect keeps running.
+function sendColor(fromBrightness) {
   const [r, g, b] = hsv2rgb(color.h, color.s, color.v);
   const val = { R: r, G: g, B: b };
   links.forEach(l => {
+    if (fromBrightness && l.proto === 'sp6xx' && l.mode === 'effect') {
+      l.send(SP6.brightness(Math.round(color.v * 255)), 'bri');
+      return;
+    }
     const o = orders[l.name] || 'RGB';
     const [c1, c2, c3] = [val[o[0]], val[o[1]], val[o[2]]];
     if (l.proto === 'sp6xx') {
       if (l.needsSolid) { l.send(SP6.solid(), null, 150); l.needsSolid = false; }
       l.send(SP6.color(c1, c2, c3), 'color');
+      if (l.connected && l.enabled) l.mode = 'solid';
     } else {
       l.send(packet(c1, c2, c3, CMD_COLOR), 'color');
     }
@@ -372,16 +450,82 @@ function togglePower() {
 }
 
 // Limit sends to once per animation frame while dragging.
-let colorPending = false;
-function scheduleColor() {
+let colorPending = false, briOnly = true;
+function scheduleColor(fromBrightness) {
+  briOnly = briOnly && !!fromBrightness;
   if (colorPending) return;
   colorPending = true;
-  requestAnimationFrame(() => { colorPending = false; sendColor(); });
+  requestAnimationFrame(() => { colorPending = false; const b = briOnly; briOnly = true; sendColor(b); });
 }
+
+// ---------- Effects (SP611E) ----------
+function sendEffect() {
+  const skipped = [];
+  links.forEach(l => {
+    if (!l.connected || !l.enabled) return;
+    if (l.proto !== 'sp6xx') { skipped.push(displayName(l)); return; }
+    l.send(SP6.effect(fx.id), null, 150);
+    l.send(SP6.speed(fx.speed), 'speed');
+    l.send(SP6.length(fx.length), 'length');
+    l.mode = 'effect';
+    l.needsSolid = true;     // picking a color later switches back to solid mode first
+  });
+  const e = EFFECTS[fx.id - 1];
+  log('Effect: ' + (e ? e.name : fx.id) + (skipped.length ? '  (skipped ' + skipped.join(', ') + ': effects are SP611E-only for now)' : ''));
+}
+
+function sendFxSetting(kind) {
+  links.forEach(l => {
+    if (l.proto === 'sp6xx' && l.mode === 'effect') l.send(kind === 'speed' ? SP6.speed(fx.speed) : SP6.length(fx.length), kind);
+  });
+}
+
+function renderFx() {
+  const tabs = $('#fxTabs');
+  tabs.innerHTML = '';
+  FX_CATS.forEach(c => {
+    const b = document.createElement('button');
+    b.textContent = c;
+    if (c === fxCat) b.className = 'active';
+    b.onclick = () => { fxCat = c; store.set('led.fxCat', c); renderFx(); };
+    tabs.appendChild(b);
+  });
+  const grid = $('#fxGrid');
+  grid.innerHTML = '';
+  EFFECTS.filter(e => e.cat === fxCat).forEach(e => {
+    const b = document.createElement('button');
+    b.className = 'fx' + (e.id === fx.id ? ' active' : '');
+    b.innerHTML = '<span class="bar"></span><span class="nm"></span>';
+    b.querySelector('.bar').style.background = fxGradient(e.colors);
+    b.querySelector('.nm').textContent = e.name;
+    b.onclick = () => { fx.id = e.id; store.set('led.fx', fx); renderFx(); sendEffect(); };
+    grid.appendChild(b);
+  });
+  $('#fxSpeed').value = fx.speed; $('#fxSpeedVal').textContent = fx.speed;
+  $('#fxLen').value = fx.length; $('#fxLenVal').textContent = fx.length;
+}
+
+$('#fxSpeed').addEventListener('input', e => { fx.speed = +e.target.value; $('#fxSpeedVal').textContent = fx.speed; sendFxSetting('speed'); });
+$('#fxSpeed').addEventListener('change', () => store.set('led.fx', fx));
+$('#fxLen').addEventListener('input', e => { fx.length = +e.target.value; $('#fxLenVal').textContent = fx.length; sendFxSetting('length'); });
+$('#fxLen').addEventListener('change', () => store.set('led.fx', fx));
+$('#fxBox').addEventListener('toggle', e => store.set('led.fxOpen', e.target.open));
 
 // ---------- Devices UI ----------
 function currentLink() { return links.find(l => l.device.id === currentId) || null; }
-function groupKey() { const c = currentLink(); return c ? c.name : (lastGroup || 'General'); }
+// Presets are only shown for a device that is connected right now (null = none).
+function groupKey() { const c = currentLink(); return c && c.connected ? c.name : null; }
+
+// After a connect/disconnect: if the current device dropped, show another connected one instead.
+function onLinkChanged() {
+  const cur = currentLink();
+  if (cur && !cur.connected) {
+    const other = links.find(x => x.connected);
+    if (other) return setCurrent(other);
+  }
+  renderDevices();
+  renderPresets();
+}
 
 function setCurrent(link) {
   currentId = link ? link.device.id : null;
@@ -447,7 +591,7 @@ function deviceRow(l, isCurrent) {
     try { l.device.gatt.disconnect(); } catch (e) {}
     l.ch = null; l.queue = [];
     log(displayName(l) + ' disconnected.');
-    renderDevices();
+    onLinkChanged();
   };
   const re = row.querySelector('[data-act=re]');
   if (re) re.onclick = () => connectLink(l);
@@ -535,7 +679,7 @@ function updateUI() {
 
 $('#bri').addEventListener('input', e => {
   color.v = e.target.value / 100;
-  updateUI(); scheduleColor();
+  updateUI(); scheduleColor(true);
 });
 $('#bri').addEventListener('change', () => store.set('led.color', color));
 
@@ -559,6 +703,12 @@ const groupList = () => groups[groupKey()] || [];
 const saveGroups = () => store.set('led.groups', groups);
 
 function applyPreset(p) {
+  if (p.type === 'effect') {
+    fx = { id: p.fx, speed: p.speed, length: p.length };
+    fxCat = (EFFECTS[p.fx - 1] || {}).cat || fxCat;
+    store.set('led.fx', fx); renderFx(); sendEffect();
+    return;
+  }
   color = { h: p.h, s: p.s, v: p.v };
   store.set('led.color', color);
   updateUI(); sendColor();
@@ -569,7 +719,9 @@ function presetButton(p, onDelete) {
   const btn = document.createElement('button');
   btn.className = 'preset';
   btn.innerHTML = '<span class="sw"></span><span class="lbl"></span><span class="x">×</span>';
-  btn.querySelector('.sw').style.background = toHex(hsv2rgb(p.h, p.s, p.v));
+  btn.querySelector('.sw').style.background = p.type === 'effect'
+    ? (EFFECTS[p.fx - 1] ? 'conic-gradient(' + [...EFFECTS[p.fx - 1].colors, EFFECTS[p.fx - 1].colors[0]].join(', ') + ')' : '#444')
+    : toHex(hsv2rgb(p.h, p.s, p.v));
   btn.querySelector('.lbl').textContent = p.name;
   btn.onclick = () => {
     if (editMode) { onDelete(); renderPresets(); log('Deleted ' + p.name); }
@@ -580,7 +732,16 @@ function presetButton(p, onDelete) {
 
 function renderPresets() {
   const key = groupKey();
-  $('#groupName').textContent = key;
+  $('#groupName').textContent = key || 'no device connected';
+  ['#saveBtn', '#presetName', '#fxSaveBtn'].forEach(id => { $(id).disabled = !key; });
+  if (!key) {
+    $('#presets').innerHTML = '';
+    $('#legacyBox').style.display = 'none';
+    $('#noPresets').textContent = 'Connect a device to see its presets.';
+    $('#noPresets').style.display = 'block';
+    return;
+  }
+  $('#noPresets').textContent = 'No presets for this device yet. Pick a color and tap Save.';
   $('#presetsCard').classList.toggle('editing', editMode);
   const box = $('#presets');
   box.innerHTML = '';
@@ -599,6 +760,7 @@ function renderPresets() {
 
 $('#saveBtn').onclick = () => {
   const key = groupKey();
+  if (!key) return log('Connect a device first.');
   const name = $('#presetName').value.trim() || toHex(hsv2rgb(color.h, color.s, color.v));
   groups[key] = [...groupList(), { id: Date.now(), name, h: color.h, s: color.s, v: color.v }];
   saveGroups();
@@ -606,6 +768,17 @@ $('#saveBtn').onclick = () => {
   $('#presetName').blur();
   renderPresets();
   log('Saved ' + name + ' for ' + key);
+};
+
+$('#fxSaveBtn').onclick = () => {
+  const key = groupKey();
+  if (!key) return log('Connect a device first.');
+  const e = EFFECTS[fx.id - 1];
+  const name = (e ? e.name : 'Effect ' + fx.id) + ' · ' + fx.speed;
+  groups[key] = [...groupList(), { id: Date.now(), type: 'effect', name, fx: fx.id, speed: fx.speed, length: fx.length }];
+  saveGroups();
+  renderPresets();
+  log('Saved effect preset ' + name + ' for ' + key);
 };
 
 $('#editBtn').onclick = () => {
@@ -624,8 +797,12 @@ $('#exportBtn').onclick = async () => {
 };
 
 $('#importBtn').onclick = () => {
-  const valid = p => p && typeof p.h === 'number' && typeof p.s === 'number' && typeof p.v === 'number';
-  const clean = (p, i) => ({ id: p.id || Date.now() + i, name: String(p.name || 'Preset').slice(0, 24), h: p.h, s: p.s, v: p.v });
+  const isFx = p => p && p.type === 'effect' && typeof p.fx === 'number';
+  const valid = p => isFx(p) || (p && typeof p.h === 'number' && typeof p.s === 'number' && typeof p.v === 'number');
+  const clean = (p, i) => isFx(p)
+    ? { id: p.id || Date.now() + i, type: 'effect', name: String(p.name || 'Effect').slice(0, 40), fx: p.fx,
+        speed: Math.max(1, Math.min(10, p.speed || 5)), length: Math.max(1, Math.min(150, p.length || 50)) }
+    : { id: p.id || Date.now() + i, name: String(p.name || 'Preset').slice(0, 24), h: p.h, s: p.s, v: p.v };
   let added = 0;
   const mergeInto = (list, arr) => {
     arr.filter(valid).forEach((p, i) => {
@@ -638,6 +815,7 @@ $('#importBtn').onclick = () => {
     const data = JSON.parse($('#backup').value);
     if (Array.isArray(data)) {
       // Old-style backup (a plain list): add it to the current device.
+      if (!groupKey()) return log('Connect a device first, then import this backup.');
       groups[groupKey()] = mergeInto(groupList(), data);
     } else if (data && data.groups && typeof data.groups === 'object') {
       Object.entries(data.groups).forEach(([k, arr]) => {
@@ -732,6 +910,8 @@ $('#ver').textContent = '(' + VERSION + ')';
 window.addEventListener('resize', drawWheel);
 drawWheel();
 renderDevices();
+renderFx();
+if (store.get('led.fxOpen', false)) $('#fxBox').open = true;
 renderPresets();
 runCheck();
 </script>
