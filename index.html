@@ -116,25 +116,6 @@
     </div>
   </section>
 
-  <section class="card">
-    <details id="fxBox">
-      <summary>Moving effects <span style="font-weight:400">(SP611E)</span></summary>
-      <div class="tabs" id="fxTabs"></div>
-      <div class="fxgrid" id="fxGrid"></div>
-      <div style="margin-top:14px">
-        <div class="row spread"><span class="empty">Speed</span><span class="empty" id="fxSpeedVal"></span></div>
-        <input type="range" id="fxSpeed" min="1" max="10" value="5">
-      </div>
-      <div style="margin-top:10px">
-        <div class="row spread"><span class="empty">Length</span><span class="empty" id="fxLenVal"></span></div>
-        <input type="range" id="fxLen" min="1" max="150" value="50">
-      </div>
-      <div class="row" style="margin-top:12px">
-        <button class="primary" id="fxSaveBtn" style="flex:1">Save effect as preset</button>
-      </div>
-      <p class="hint">Effects only go to SP611E devices with Control ticked. Pick a color on the wheel to go back to a solid color.</p>
-    </details>
-  </section>
 
   <section class="card" id="presetsCard">
     <div class="row spread">
@@ -152,6 +133,27 @@
       <div class="empty">Saved before per-device presets (tap to apply, then Save to keep it for this device)</div>
       <div class="presets" id="legacyPresets"></div>
     </div>
+  </section>
+
+  <section class="card" id="fxCard" style="display:none">
+    <details id="fxBox">
+      <summary>Moving effects</summary>
+      <div class="tabs" id="fxTabs"></div>
+      <div class="fxgrid" id="fxGrid"></div>
+      <div style="margin-top:14px">
+        <div class="row spread"><span class="empty">Speed</span><span class="empty" id="fxSpeedVal"></span></div>
+        <input type="range" id="fxSpeed" min="1" max="10" value="5">
+      </div>
+      <div style="margin-top:10px">
+        <div class="row spread"><span class="empty">Length</span><span class="empty" id="fxLenVal"></span></div>
+        <input type="range" id="fxLen" min="1" max="150" value="50">
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button class="primary" id="fxSaveBtn" style="flex:1">Save effect as preset</button>
+      </div>
+      <p class="hint">Pick a color on the wheel to go back to a solid color.</p>
+      <p class="hint" id="fxNote" style="color:var(--bad)"></p>
+    </details>
   </section>
 
   <section class="card">
@@ -264,7 +266,7 @@ let protos = store.get('led.protos', {});                  // command format per
 const links = [];
 let editMode = false;
 
-const VERSION = 'v11';
+const VERSION = 'v12';
 // Turn any thrown value (Error, string, null, plain object) into readable text.
 function errStr(e) {
   if (e == null) return String(e);
@@ -470,7 +472,7 @@ function sendEffect() {
     l.needsSolid = true;     // picking a color later switches back to solid mode first
   });
   const e = EFFECTS[fx.id - 1];
-  log('Effect: ' + (e ? e.name : fx.id) + (skipped.length ? '  (skipped ' + skipped.join(', ') + ': effects are SP611E-only for now)' : ''));
+  log('Effect: ' + (e ? e.name : fx.id) + (skipped.length ? '  (no effects yet for ' + skipped.join(', ') + ')' : ''));
 }
 
 function sendFxSetting(kind) {
@@ -615,6 +617,16 @@ function renderDevices() {
   others.forEach(l => list.appendChild(deviceRow(l, false)));
   if (!others.length) list.innerHTML = '<div class="empty">No other devices connected.</div>';
   $('#devCount').textContent = others.length;
+  updateFxCard();
+}
+
+// Effects only exist for some controller types, so the card appears only when a connected
+// device supports them, with a note naming any controlled device that doesn't.
+function updateFxCard() {
+  const supported = links.some(l => l.connected && l.proto === 'sp6xx');
+  $('#fxCard').style.display = supported ? '' : 'none';
+  const without = links.filter(l => l.connected && l.enabled && l.proto !== 'sp6xx').map(displayName);
+  $('#fxNote').textContent = without.length ? 'Effects aren\'t available for ' + without.join(', ') + ' yet, so ' + (without.length > 1 ? 'they keep their' : 'it keeps its') + ' current color.' : '';
 }
 
 // ---------- Color wheel ----------
